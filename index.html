@@ -1,0 +1,770 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>專業教師排課系統 (雲端質感版)</title>
+    <script src="https://unpkg.com/react@17/umd/react.production.min.js" crossorigin></script>
+    <script src="https://unpkg.com/react-dom@17/umd/react-dom.production.min.js" crossorigin></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <!-- 引入 Firebase 雲端套件 -->
+    <script src="https://www.gstatic.com/firebasejs/9.22.1/firebase-app-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/9.22.1/firebase-firestore-compat.js"></script>
+
+    <style>
+        /* 套用設計師配色：#E8EDF0 背景色 */
+        body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; background-color: #E8EDF0; }
+        
+        @media print {
+            @page { size: A4 landscape; margin: 8mm; }
+            body, html { background-color: white; margin: 0; padding: 0; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+            .no-print { display: none !important; }
+            
+            .print-only { 
+                display: block !important; 
+                text-align: center; 
+                font-size: 22px; 
+                font-weight: bold; 
+                margin: 0 0 8px 0 !important; 
+                padding: 0 !important;
+                color: #425363;
+            }
+            
+            .print-wrapper { padding: 0 !important; margin: 0 !important; max-width: none !important; width: 100% !important; }
+            .calendar-container { height: 165mm !important; box-shadow: none !important; border: 2px solid #425363 !important; page-break-inside: avoid; page-break-before: avoid; }
+            .calendar-grid { height: calc(100% - 30px); }
+            .day-cell { border: 1px solid #425363 !important; min-height: 0 !important; padding: 2px !important; overflow: hidden; }
+            .day-cell .text-xs { font-size: 11px !important; padding: 1px 2px !important; margin-bottom: 2px !important; }
+            .not-current-month { background-color: white !important; color: white !important; border: 1px solid #E1E4E3 !important; }
+            .not-current-month * { display: none !important; }
+        }
+        .print-only { display: none; }
+        
+        /* 捲動軸美化 */
+        ::-webkit-scrollbar { width: 6px; }
+        ::-webkit-scrollbar-thumb { background-color: #8FA8AE; border-radius: 4px; }
+    </style>
+</head>
+<body>
+    <div id="error-message" style="color:#A90101; padding: 20px; font-weight: bold; text-align: center; font-size: 18px;"></div>
+    <div id="root"></div>
+
+    <script>
+        window.onerror = function(msg, url, lineNo, columnNo, error) {
+            document.getElementById('error-message').innerHTML = '⚠️ 系統載入失敗。<br><br>原因：' + msg;
+            return false;
+        };
+    </script>
+
+    <script type="text/babel">
+        // ==========================================
+        // ☁️ 雲端儲存設定區 
+        // ==========================================
+        // 👇👇👇 請將下面這段替換成您在 Firebase 申請的 Config 👇👇👇
+        const firebaseConfig = {
+             apiKey: "AIzaSyB8ZkqQaHOhH2K2zTmzsI2XDJQDJkRRUps",
+  authDomain: "teachercalendar-d4684.firebaseapp.com",
+  projectId: "teachercalendar-d4684",
+  storageBucket: "teachercalendar-d4684.firebasestorage.app",
+  messagingSenderId: "773247231055",
+  appId: "1:773247231055:web:9cab69fbbe1b741ee1763a"
+};
+        // 👆👆👆 替換到這裡為止 👆👆👆
+
+        const isCloudEnabled = firebaseConfig.apiKey && firebaseConfig.apiKey !== "填入你的apiKey";
+        let db = null;
+        if (isCloudEnabled) {
+            if (!firebase.apps.length) firebase.initializeApp(firebaseConfig);
+            db = firebase.firestore();
+        }
+
+        const { useState, useEffect, useMemo } = React;
+
+        const safeLoad = (key, fallback) => {
+            try {
+                const data = localStorage.getItem(key);
+                if (!data) return fallback;
+                const parsed = JSON.parse(data);
+                if (Array.isArray(fallback) && !Array.isArray(parsed)) return fallback;
+                return parsed;
+            } catch (e) { return fallback; }
+        };
+
+        const hslToHex = (h, s, l) => {
+            l /= 100;
+            const a = s * Math.min(l, 1 - l) / 100;
+            const f = n => {
+                const k = (n + h / 30) % 12;
+                const color = l - a * Math.max(Math.min(k - 3, 9 - k, 1), -1);
+                return Math.round(255 * color).toString(16).padStart(2, '0');
+            };
+            return `#${f(0)}${f(8)}${f(4)}`;
+        };
+
+        const getContrastYIQ = (hexcolor) => {
+            hexcolor = hexcolor.replace("#", "");
+            if(hexcolor.length === 3) hexcolor = hexcolor.split('').map(c => c+c).join('');
+            const r = parseInt(hexcolor.substr(0,2),16);
+            const g = parseInt(hexcolor.substr(2,2),16);
+            const b = parseInt(hexcolor.substr(4,2),16);
+            const yiq = ((r*299)+(g*587)+(b*114))/1000;
+            return (yiq >= 128) ? '#000000' : '#FFFFFF';
+        };
+
+        const isTimeOverlap = (t1, t2) => {
+            const parseTime = str => {
+                const m = str.replace(/[:：]/g,'').match(/(\d{2})(\d{2})-(\d{2})(\d{2})/);
+                if(!m) return null;
+                return { start: parseInt(m[1],10)*60 + parseInt(m[2],10), end: parseInt(m[3],10)*60 + parseInt(m[4],10) };
+            };
+            const time1 = parseTime(t1);
+            const time2 = parseTime(t2);
+            if(!time1 || !time2) return t1 === t2; 
+            return (time1.start < time2.end && time1.end > time2.start);
+        };
+
+        const AdvancedColorPicker = ({ color, onChange }) => {
+            const [hexInput, setHexInput] = useState(color.replace('#', ''));
+            const [tab, setTab] = useState('presets');
+
+            const themeColors = ['#E8EDF0', '#E1E4E3', '#8FA8AE', '#425363', '#A90101'];
+
+            const colorGrid = useMemo(() => {
+                const grid = [];
+                const hues = [0, 15, 30, 60, 120, 180, 210, 240, 270, 320];
+                for (let l = 15; l <= 96; l += 9) {
+                    let row = [];
+                    row.push(hslToHex(0, 0, l));
+                    for (let i = 1; i < 10; i++) row.push(hslToHex(hues[i], 100, l));
+                    grid.push(row);
+                }
+                return grid;
+            }, []);
+
+            const handleHexChange = (e) => {
+                let val = e.target.value.replace('#', '');
+                setHexInput(val);
+                if(val.length === 6) onChange('#' + val);
+            };
+
+            return (
+                <div className="bg-white p-4 rounded-2xl shadow border border-[#E1E4E3] mx-auto mt-2">
+                    {tab === 'presets' && (
+                        <div>
+                            <div className="text-xs font-bold text-[#425363] mb-1">主題配色</div>
+                            <div className="flex h-8 mb-3 rounded overflow-hidden shadow-sm border border-[#E1E4E3]">
+                                {themeColors.map(c => (
+                                    <div key={c} onClick={() => { onChange(c); setHexInput(c.replace('#','')); }}
+                                         className="flex-1 cursor-pointer hover:opacity-80 transition-opacity"
+                                         style={{ backgroundColor: c }} title="點擊選取此顏色">
+                                    </div>
+                                ))}
+                            </div>
+                            
+                            <div className="flex flex-col border border-[#E1E4E3] rounded overflow-hidden">
+                                {colorGrid.map((row, i) => (
+                                    <div key={i} className="flex h-4">
+                                        {row.map((c, j) => (
+                                            <div key={j} onClick={() => { onChange(c); setHexInput(c.replace('#','')); }}
+                                                 className="flex-1 cursor-pointer hover:opacity-80 transition-opacity"
+                                                 style={{ backgroundColor: c }}>
+                                            </div>
+                                        ))}
+                                    </div>
+                                ))}
+                            </div>
+                        </div>
+                    )}
+                    <div className="flex items-center justify-between mt-4">
+                        <div className="flex items-center gap-1 bg-[#E8EDF0] px-2 py-1 rounded-lg shadow-sm border border-[#E1E4E3]">
+                            <span className="text-xs font-bold text-[#425363]">HEX:</span>
+                            <input type="text" maxLength="6" value={hexInput} onChange={handleHexChange} className="w-14 text-xs font-mono outline-none text-[#425363] uppercase bg-transparent" />
+                        </div>
+                        <label className="w-8 h-8 rounded-full shadow-sm cursor-pointer border-2 border-white relative flex items-center justify-center hover:scale-110 transition-transform" style={{ background: 'conic-gradient(red, yellow, lime, aqua, blue, magenta, red)' }}>
+                            <div className="w-4 h-4 bg-white rounded-full absolute pointer-events-none"></div>
+                            <input type="color" value={color} onChange={(e) => { onChange(e.target.value); setHexInput(e.target.value.replace('#','')); }} className="opacity-0 w-full h-full cursor-pointer absolute inset-0" />
+                        </label>
+                    </div>
+                </div>
+            );
+        };
+
+        const App = () => {
+            const [currentDate, setCurrentDate] = useState(() => {
+                const saved = localStorage.getItem('tc_current_month');
+                return saved ? new Date(saved) : new Date();
+            });
+            
+            // 雲端讀取狀態
+            const [isInitialLoad, setIsInitialLoad] = useState(isCloudEnabled);
+            const [cloudStatus, setCloudStatus] = useState(isCloudEnabled ? '連線中...' : '單機模式 (未綁定雲端)');
+
+            const [events, setEvents] = useState(() => safeLoad('tc_events_v2', []));
+            const [subjects, setSubjects] = useState(() => safeLoad('tc_subjects_v2', []));
+            const [notes, setNotes] = useState(() => safeLoad('tc_notes_v1', {})); 
+            
+            const [memDay, setMemDay] = useState(() => safeLoad('tc_mem_day', { time: '1830-2000', sub: '' }));
+            const [memBatch, setMemBatch] = useState(() => safeLoad('tc_mem_batch', { start: '', end: '', time: '1830-2000', sub: '', day: '1' }));
+
+            const [modal, setModal] = useState(null); 
+            const [selectedDay, setSelectedDay] = useState(null);
+            
+            const [tempColor, setTempColor] = useState('#8FA8AE'); 
+            const [editSubId, setEditSubId] = useState(null); 
+            const [editSubColor, setEditSubColor] = useState(''); 
+
+            const [statStart, setStatStart] = useState('');
+            const [statEnd, setStatEnd] = useState('');
+
+            // 初始化讀取雲端資料
+            useEffect(() => {
+                if (isCloudEnabled && db) {
+                    db.collection("TeacherApp").doc("calendarData").get().then((doc) => {
+                        if (doc.exists) {
+                            const data = doc.data();
+                            if (data.events) setEvents(data.events);
+                            if (data.subjects) setSubjects(data.subjects);
+                            if (data.notes) setNotes(data.notes);
+                        }
+                        setCloudStatus('已同步至雲端 ☁️');
+                        setIsInitialLoad(false);
+                    }).catch(error => {
+                        console.error("雲端讀取錯誤:", error);
+                        setCloudStatus('⚠️ 雲端連線失敗，使用本機資料');
+                        setIsInitialLoad(false);
+                    });
+                } else {
+                    setIsInitialLoad(false);
+                }
+            }, []);
+
+            // 自動存檔機制：雙引擎同步
+            useEffect(() => {
+                if (isInitialLoad) return; 
+
+                localStorage.setItem('tc_current_month', currentDate.toISOString());
+                localStorage.setItem('tc_events_v2', JSON.stringify(events));
+                localStorage.setItem('tc_subjects_v2', JSON.stringify(subjects));
+                localStorage.setItem('tc_notes_v1', JSON.stringify(notes));
+                localStorage.setItem('tc_mem_day', JSON.stringify(memDay));
+                localStorage.setItem('tc_mem_batch', JSON.stringify(memBatch));
+
+                if (isCloudEnabled && db) {
+                    setCloudStatus('儲存中... ☁️');
+                    db.collection("TeacherApp").doc("calendarData").set({
+                        events: events,
+                        subjects: subjects,
+                        notes: notes,
+                        lastUpdated: firebase.firestore.FieldValue.serverTimestamp()
+                    }).then(() => {
+                        setCloudStatus('已同步至雲端 ☁️');
+                    }).catch(err => {
+                        setCloudStatus('⚠️ 雲端儲存失敗');
+                    });
+                }
+            }, [events, subjects, notes, memDay, memBatch, currentDate, isInitialLoad]);
+
+            useEffect(() => {
+                const y = currentDate.getFullYear();
+                const m = currentDate.getMonth();
+                const lastDay = new Date(y, m + 1, 0).getDate();
+                setStatStart(`${y}-${String(m+1).padStart(2,'0')}-01`);
+                setStatEnd(`${y}-${String(m+1).padStart(2,'0')}-${String(lastDay).padStart(2,'0')}`);
+            }, [currentDate]);
+
+            const getDaysInMonth = (year, month) => new Date(year, month + 1, 0).getDate();
+            const getFirstDayOfMonth = (year, month) => new Date(year, month, 1).getDay() || 7; 
+            const monthNames = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+            
+            const year = currentDate.getFullYear();
+            const month = currentDate.getMonth();
+            const daysInMonth = getDaysInMonth(year, month);
+            const firstDay = getFirstDayOfMonth(year, month);
+            const prevMonthDays = getDaysInMonth(year, month - 1);
+
+            const calendarCells = [];
+            for (let i = firstDay - 1; i > 0; i--) {
+                calendarCells.push({ day: prevMonthDays - i + 1, isCurrentMonth: false, dateStr: `${year}-${String(month).padStart(2,'0')}-${String(prevMonthDays - i + 1).padStart(2,'0')}` });
+            }
+            for (let i = 1; i <= daysInMonth; i++) {
+                calendarCells.push({ day: i, isCurrentMonth: true, dateStr: `${year}-${String(month+1).padStart(2,'0')}-${String(i).padStart(2,'0')}` });
+            }
+            const remaining = 42 - calendarCells.length;
+            for (let i = 1; i <= remaining; i++) {
+                calendarCells.push({ day: i, isCurrentMonth: false, dateStr: `${year}-${String(month+2).padStart(2,'0')}-${String(i).padStart(2,'0')}` });
+            }
+
+            const calculateDuration = (timeStr) => {
+                const match = timeStr.replace(/[:：]/g,'').match(/(\d{2})(\d{2})-(\d{2})(\d{2})/);
+                if(!match) return 0;
+                const start = parseInt(match[1])*60 + parseInt(match[2]);
+                const end = parseInt(match[3])*60 + parseInt(match[4]);
+                return (end - start) / 60;
+            };
+
+            const prevMonth = () => setCurrentDate(new Date(year, month - 1, 1));
+            const nextMonth = () => setCurrentDate(new Date(year, month + 1, 1));
+
+            const getTargetHoursForRange = () => {
+                if (!statStart || !statEnd) return 12; 
+                const s = new Date(statStart);
+                const e = new Date(statEnd);
+                if (isNaN(s) || isNaN(e)) return 12;
+                const monthDiff = (e.getFullYear() - s.getFullYear()) * 12 + (e.getMonth() - s.getMonth()) + 1;
+                const validMonths = Math.max(1, monthDiff); 
+                return validMonths * 12;
+            };
+
+            const currentTargetHours = getTargetHoursForRange();
+
+            const updateSubjectColor = (id, newColor, updateExisting) => {
+                const oldSub = subjects.find(s => s.id === id);
+                setSubjects(subjects.map(s => s.id === id ? { ...s, color: newColor } : s));
+                
+                setEvents(events.map(ev => {
+                    if (ev.subjectId === id) {
+                        if (updateExisting) return { ...ev, color: newColor };
+                        else return { ...ev, color: ev.color || oldSub.color };
+                    }
+                    return ev;
+                }));
+            };
+
+            if (isInitialLoad) {
+                return <div className="flex h-screen items-center justify-center text-xl font-bold text-[#425363]">🔄 正在從雲端讀取課表資料...</div>;
+            }
+
+            return (
+                <div className="max-w-6xl mx-auto p-4 mb-10 print-wrapper">
+                    {/* 雲端狀態指示器 */}
+                    <div className="no-print text-right text-xs text-[#8FA8AE] font-bold mb-2 pr-2">
+                        {cloudStatus}
+                    </div>
+
+                    <div className="print-only">
+                        {year} 年 {month + 1} 月 ({monthNames[month]}) 課表
+                    </div>
+
+                    <div className="no-print flex justify-between items-center mb-4 bg-white p-4 rounded-xl shadow-sm border border-[#E1E4E3]">
+                        <div className="flex items-center gap-2">
+                            <button onClick={prevMonth} className="px-3 py-1 bg-[#E8EDF0] text-[#425363] rounded hover:bg-[#E1E4E3] font-bold transition-colors">◀</button>
+                            <input 
+                                type="month" 
+                                value={`${year}-${String(month + 1).padStart(2, '0')}`}
+                                onChange={(e) => {
+                                    if(e.target.value) {
+                                        const [y, m] = e.target.value.split('-');
+                                        setCurrentDate(new Date(y, m - 1, 1));
+                                    }
+                                }}
+                                className="text-2xl font-bold text-[#425363] bg-transparent outline-none cursor-pointer hover:bg-[#E8EDF0] px-2 py-1 rounded transition-colors"
+                            />
+                            <button onClick={nextMonth} className="px-3 py-1 bg-[#E8EDF0] text-[#425363] rounded hover:bg-[#E1E4E3] font-bold transition-colors">▶</button>
+                        </div>
+                        <div className="flex gap-2">
+                            <button onClick={() => setModal('sync')} className="bg-yellow-500 text-white px-4 py-2 rounded shadow hover:opacity-90 font-medium transition-opacity">📲 備用同步</button>
+                            <button onClick={() => setModal('subject')} className="bg-[#425363] text-white px-4 py-2 rounded shadow hover:opacity-90 font-medium transition-opacity">科目與顏色管理</button>
+                            <button onClick={() => setModal('batch')} className="bg-[#8FA8AE] text-white px-4 py-2 rounded shadow hover:opacity-90 font-medium transition-opacity">批次排課 / 刪除</button>
+                            <button onClick={() => window.print()} className="bg-white text-[#425363] border-2 border-[#425363] px-4 py-2 rounded shadow hover:bg-[#E8EDF0] font-bold transition-colors">列印 A4</button>
+                        </div>
+                    </div>
+
+                    {/* 月曆主體 */}
+                    <div className="calendar-container bg-white rounded-xl shadow-sm overflow-hidden border border-[#E1E4E3] flex flex-col">
+                        <div className="grid grid-cols-7 bg-[#E8EDF0] border-b border-[#E1E4E3]">
+                            {['星期一','星期二','星期三','星期四','星期五','星期六','星期日'].map(d => (
+                                <div key={d} className="p-2 text-center font-bold text-[#425363] border-r border-[#E1E4E3] last:border-r-0">{d}</div>
+                            ))}
+                        </div>
+                        <div className="calendar-grid grid grid-cols-7 flex-grow">
+                            {calendarCells.map((cell, idx) => {
+                                const dayEvents = events.filter(e => e.dateStr === cell.dateStr);
+                                const dayNote = notes[cell.dateStr]; 
+                                
+                                return (
+                                    <div key={idx} 
+                                         onClick={() => { if(cell.isCurrentMonth) { setSelectedDay(cell.dateStr); setModal('dayEdit'); } }}
+                                         className={`day-cell min-h-[120px] p-1 border-b border-r border-[#E1E4E3] cursor-pointer hover:bg-[#E8EDF0] transition-colors flex flex-col
+                                         ${cell.isCurrentMonth ? 'bg-white' : 'not-current-month bg-gray-50 text-gray-400'}`}>
+                                        
+                                        <div className="text-right text-sm mb-1 pr-1 font-bold text-[#425363]">{cell.day}</div>
+                                        
+                                        {dayNote && cell.isCurrentMonth && (
+                                            <div className="text-xs mb-1 px-1.5 py-0.5 rounded bg-[#E1E4E3] text-[#A90101] font-bold truncate border-l-2 border-[#A90101]">
+                                                {dayNote}
+                                            </div>
+                                        )}
+
+                                        <div className="flex flex-col gap-1 flex-grow">
+                                            {dayEvents.map(ev => {
+                                                const sub = subjects.find(s => s.id === ev.subjectId) || { name: '未知科目', color: '#ccc' };
+                                                const eventColor = ev.color || sub.color; 
+                                                const textColor = getContrastYIQ(eventColor);
+                                                return (
+                                                    <div key={ev.id} className="text-xs p-1 rounded shadow-sm truncate font-medium" 
+                                                         style={{ backgroundColor: eventColor, color: textColor }}>
+                                                        {ev.timeStr} {sub.name}
+                                                    </div>
+                                                );
+                                            })}
+                                        </div>
+                                    </div>
+                                );
+                            })}
+                        </div>
+                    </div>
+
+                    {/* 教學時數統計 */}
+                    <div className="no-print mt-6 bg-white p-6 rounded-xl shadow-sm border border-[#E1E4E3]">
+                        <div className="flex justify-between items-end mb-4">
+                            <h3 className="text-xl font-bold text-[#425363]">
+                                教學時數統計 
+                                <span className="text-sm font-normal text-[#8FA8AE] ml-2">
+                                    (區間目標：{currentTargetHours} 小時)
+                                </span>
+                            </h3>
+                            <div className="flex items-center gap-2 text-sm">
+                                <span className="text-[#425363] font-bold">統計區間：</span>
+                                <input type="date" value={statStart} onChange={e => setStatStart(e.target.value)} className="border border-[#E1E4E3] p-1 rounded text-[#425363] outline-none focus:border-[#8FA8AE]" />
+                                <span className="text-[#425363]">至</span>
+                                <input type="date" value={statEnd} onChange={e => setStatEnd(e.target.value)} className="border border-[#E1E4E3] p-1 rounded text-[#425363] outline-none focus:border-[#8FA8AE]" />
+                            </div>
+                        </div>
+                        
+                        {subjects.length === 0 ? (
+                            <p className="text-[#8FA8AE]">目前尚無科目，請先至「管理科目」新增。</p>
+                        ) : (
+                            <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-6 gap-4">
+                                {subjects.map(sub => {
+                                    const totalHrs = events.filter(ev => {
+                                        if (ev.subjectId !== sub.id) return false;
+                                        if (statStart && ev.dateStr < statStart) return false;
+                                        if (statEnd && ev.dateStr > statEnd) return false;
+                                        return true;
+                                    }).reduce((sum, ev) => sum + (ev.duration || 0), 0);
+
+                                    const diffHrs = currentTargetHours - totalHrs;
+                                    const progressPercent = Math.min((totalHrs / currentTargetHours) * 100, 100);
+
+                                    return (
+                                        <div key={sub.id} className="p-4 rounded-lg border border-[#E1E4E3] flex flex-col items-center justify-center bg-[#E8EDF0] shadow-sm relative overflow-hidden">
+                                            <div className="absolute top-0 left-0 w-full h-1.5" style={{ backgroundColor: sub.color }}></div>
+                                            <div className="text-sm font-bold text-[#425363] mb-1">{sub.name}</div>
+                                            
+                                            <div className="text-2xl font-bold text-[#425363]">
+                                                {totalHrs} <span className="text-sm font-normal text-[#8FA8AE]">/ {currentTargetHours} hr</span>
+                                            </div>
+                                            
+                                            {diffHrs > 0 ? (
+                                                <div className="text-xs text-[#A90101] font-bold mt-1">還差 {diffHrs} hr</div>
+                                            ) : (
+                                                <div className="text-xs text-[#8FA8AE] font-bold mt-1">✅ 已達標</div>
+                                            )}
+
+                                            <div className="w-full bg-[#E1E4E3] h-1.5 rounded-full mt-3 overflow-hidden">
+                                                <div className="h-full transition-all duration-500" style={{ width: `${progressPercent}%`, backgroundColor: sub.color }}></div>
+                                            </div>
+                                        </div>
+                                    );
+                                })}
+                            </div>
+                        )}
+                    </div>
+
+                    {/* 彈窗：跨裝置手動同步 */}
+                    {modal === 'sync' && (
+                        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 no-print">
+                            <div className="bg-white p-6 rounded-xl w-[500px] shadow-2xl border-2 border-[#425363]">
+                                <h3 className="text-xl font-bold mb-2 text-[#425363]">📲 備用跨裝置手動同步</h3>
+                                <p className="text-sm text-[#425363] mb-6 bg-[#E8EDF0] p-2 rounded">若雲端異常，可透過「複製代碼」傳到您的 LINE，再到另一台裝置貼上，瞬間還原資料。</p>
+
+                                <div className="mb-6 border-l-4 border-[#8FA8AE] pl-3">
+                                    <h4 className="font-bold text-[#425363] mb-2">1. 複製目前資料代碼</h4>
+                                    <button onClick={() => {
+                                        try {
+                                            const syncData = btoa(encodeURIComponent(JSON.stringify({events, subjects, notes})));
+                                            navigator.clipboard.writeText(syncData).then(() => {
+                                                alert('✅ 同步代碼已成功複製！');
+                                            }).catch(err => {
+                                                const textArea = document.createElement("textarea");
+                                                textArea.value = syncData;
+                                                document.body.appendChild(textArea);
+                                                textArea.select();
+                                                document.execCommand("copy");
+                                                textArea.remove();
+                                                alert('✅ 同步代碼已成功複製！');
+                                            });
+                                        } catch(e) { alert('❌ 產生代碼失敗'); }
+                                    }} className="w-full bg-[#8FA8AE] text-white p-2 rounded font-bold shadow hover:opacity-90 transition-opacity">
+                                        複製代碼
+                                    </button>
+                                </div>
+
+                                <div className="border-l-4 border-green-400 pl-3 pt-2">
+                                    <h4 className="font-bold text-[#425363] mb-2">2. 貼上代碼還原資料</h4>
+                                    <textarea id="syncInput" rows="3" placeholder="請在此貼上代碼..." className="w-full border border-[#E1E4E3] p-2 rounded mb-2 outline-none focus:border-[#8FA8AE] text-xs text-[#425363] bg-[#E8EDF0]"></textarea>
+                                    <button onClick={() => {
+                                        try {
+                                            const input = document.getElementById('syncInput').value.trim();
+                                            if(!input) return alert('請先貼上代碼');
+                                            
+                                            const parsed = JSON.parse(decodeURIComponent(atob(input)));
+                                            if(parsed.events && parsed.subjects) {
+                                                if(window.confirm('⚠️ 警告：這將會覆蓋您這台裝置上目前的排課資料。\n\n確定要匯入嗎？')) {
+                                                    setEvents(parsed.events);
+                                                    setSubjects(parsed.subjects);
+                                                    if(parsed.notes) setNotes(parsed.notes);
+                                                    alert('✅ 同步成功！您的資料已更新。');
+                                                    setModal(null);
+                                                }
+                                            } else throw new Error('格式不完整');
+                                        } catch (e) { alert('❌ 代碼無效或已損毀'); }
+                                    }} className="w-full bg-green-500 text-white p-2 rounded font-bold shadow hover:opacity-90 transition-opacity">
+                                        貼上並同步資料
+                                    </button>
+                                </div>
+                                <button onClick={() => setModal(null)} className="mt-6 w-full bg-[#E1E4E3] text-[#425363] p-2 rounded font-bold hover:bg-[#E8EDF0] transition-colors">關閉</button>
+                            </div>
+                        </div>
+                    )}
+
+                    {/* 彈窗：管理科目與顏色 */}
+                    {modal === 'subject' && (
+                        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 no-print">
+                            <div className="bg-white p-6 rounded-xl w-[500px] max-h-[90vh] overflow-y-auto shadow-2xl border-2 border-[#425363]">
+                                <h3 className="text-xl font-bold mb-4 text-[#425363]">管理科目與代表色</h3>
+                                
+                                <div className="space-y-2 mb-6">
+                                    {subjects.map(sub => (
+                                        <div key={sub.id} className="flex gap-2 items-center bg-[#E8EDF0] p-2 rounded border border-[#E1E4E3]">
+                                            <div className="w-6 h-6 rounded-full border border-gray-300 shadow-sm cursor-pointer hover:scale-110 transition-transform relative flex items-center justify-center" 
+                                                 style={{ backgroundColor: sub.color }}
+                                                 onClick={() => { setEditSubId(sub.id); setEditSubColor(sub.color); }}
+                                                 title="點擊修改此科目顏色">
+                                                 <span className="text-[10px] text-white mix-blend-difference font-bold opacity-0 hover:opacity-100">改色</span>
+                                            </div>
+                                            
+                                            <input type="text" value={sub.name} onChange={(e) => setSubjects(subjects.map(s => s.id === sub.id ? {...s, name: e.target.value} : s))} className="border border-transparent bg-transparent p-1 rounded flex-1 outline-none focus:border-[#8FA8AE] font-bold text-[#425363]" />
+                                            
+                                            <button onClick={() => {
+                                                const newName = window.prompt('保留相同的代表色，請輸入升級後的新科目名稱：', sub.name + ' (升級)');
+                                                if(newName) setSubjects([...subjects, { id: Date.now().toString(), name: newName, color: sub.color }]);
+                                            }} className="text-[#8FA8AE] hover:text-[#425363] hover:bg-white rounded px-2 py-1 text-sm font-bold transition-colors whitespace-nowrap" title="保留顏色，複製為新科目">複製</button>
+                                            
+                                            <button onClick={() => {
+                                                if(window.confirm(`確定要移除「${sub.name}」嗎？\n\n⚠️ 警告：這會同時刪除行事曆上所有已排定的相關課程！`)) {
+                                                    setSubjects(subjects.filter(s => s.id !== sub.id));
+                                                    setEvents(events.filter(e => e.subjectId !== sub.id)); 
+                                                }
+                                            }} className="text-[#A90101] hover:text-white hover:bg-[#A90101] rounded-full w-8 h-8 flex items-center justify-center font-bold transition-colors" title="刪除此科目與相關課程">✕</button>
+                                        </div>
+                                    ))}
+                                </div>
+                                
+                                {editSubId ? (
+                                    <div className="border-t border-[#E1E4E3] pt-4 mt-4 bg-[#E8EDF0] p-4 rounded-lg shadow-inner">
+                                        <h4 className="font-bold text-[#425363] mb-2 flex justify-between items-center">
+                                            <span>✏️ 修改「{subjects.find(s=>s.id === editSubId)?.name}」的顏色</span>
+                                            <button onClick={()=>setEditSubId(null)} className="text-sm text-gray-500 hover:text-[#A90101] px-2 py-1 bg-white rounded shadow-sm">取消修改</button>
+                                        </h4>
+                                        <AdvancedColorPicker color={editSubColor} onChange={setEditSubColor} />
+                                        <button onClick={() => {
+                                            const updatePast = window.confirm('❓ 請問是否要將行事曆上【已經排好】的舊課表，也一併換成這個新顏色？\n\n✅ [確定]：新舊課表全部同步變色。\n❌ [取消]：保留舊課表顏色，僅套用於未來新排的課程。');
+                                            updateSubjectColor(editSubId, editSubColor, updatePast);
+                                            setEditSubId(null);
+                                        }} className="w-full bg-[#425363] text-white p-2 rounded font-bold shadow hover:opacity-90 mt-4 transition-opacity">
+                                            套用新顏色
+                                        </button>
+                                    </div>
+                                ) : (
+                                    <div className="border-t border-[#E1E4E3] pt-4 mt-4">
+                                        <h4 className="font-bold text-[#425363] mb-2">➕ 新增科目</h4>
+                                        <div className="flex gap-2 mb-2">
+                                            <input type="text" id="newSubName" placeholder="例如: 國三數學" className="border border-[#E1E4E3] p-2 rounded flex-1 outline-none focus:border-[#8FA8AE] text-[#425363] font-bold" />
+                                        </div>
+                                        <AdvancedColorPicker color={tempColor} onChange={(c) => setTempColor(c)} />
+                                        <button onClick={() => {
+                                            const name = document.getElementById('newSubName').value;
+                                            if(!name) return alert('請輸入科目名稱');
+                                            setSubjects([...subjects, { id: Date.now().toString(), name, color: tempColor }]);
+                                            document.getElementById('newSubName').value = '';
+                                        }} className="w-full bg-[#8FA8AE] text-white p-2 rounded mt-4 font-bold shadow hover:opacity-90 transition-opacity">
+                                            + 新增此科目
+                                        </button>
+                                    </div>
+                                )}
+                                
+                                {!editSubId && (
+                                    <button onClick={() => setModal(null)} className="mt-4 w-full bg-[#E1E4E3] text-[#425363] p-2 rounded font-bold hover:bg-[#E8EDF0] transition-colors border border-[#8FA8AE]">完成關閉</button>
+                                )}
+                            </div>
+                        </div>
+                    )}
+
+                    {/* 彈窗：批次排課 / 刪除 (已修復精準刪除邏輯) */}
+                    {modal === 'batch' && (
+                        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 no-print">
+                            <div className="bg-white p-6 rounded-xl w-[400px] shadow-2xl border-2 border-[#425363]">
+                                <h3 className="text-xl font-bold mb-4 text-[#425363]">批次排課 / 刪除</h3>
+                                {subjects.length === 0 ? (
+                                    <p className="text-[#A90101] mb-4 bg-red-50 p-3 rounded font-bold">請先至「管理科目」新增至少一個科目！</p>
+                                ) : (
+                                    <div className="space-y-3">
+                                        <div className="flex gap-2">
+                                            <input type="date" id="bStart" defaultValue={memBatch.start} className="border border-[#E1E4E3] text-[#425363] p-2 rounded w-1/2 outline-none focus:border-[#8FA8AE]" />
+                                            <span className="self-center text-[#425363] font-bold">至</span>
+                                            <input type="date" id="bEnd" defaultValue={memBatch.end} className="border border-[#E1E4E3] text-[#425363] p-2 rounded w-1/2 outline-none focus:border-[#8FA8AE]" />
+                                        </div>
+                                        <select id="bDay" defaultValue={memBatch.day} className="border border-[#E1E4E3] text-[#425363] p-2 rounded w-full outline-none focus:border-[#8FA8AE] font-bold">
+                                            <option value="1">每週一</option><option value="2">每週二</option><option value="3">每週三</option>
+                                            <option value="4">每週四</option><option value="5">每週五</option><option value="6">每週六</option><option value="0">每週日</option>
+                                        </select>
+                                        <select id="bSub" defaultValue={memBatch.sub} className="border border-[#E1E4E3] text-[#425363] p-2 rounded w-full outline-none focus:border-[#8FA8AE] font-bold">
+                                            {subjects.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
+                                        </select>
+                                        <input type="text" id="bTime" placeholder="時間 (例: 1830-2000)" className="border border-[#E1E4E3] text-[#425363] p-2 rounded w-full outline-none focus:border-[#8FA8AE] font-bold" defaultValue={memBatch.time} />
+                                        
+                                        <div className="flex gap-2 pt-2">
+                                            <button onClick={() => {
+                                                const sStr = document.getElementById('bStart').value;
+                                                const eStr = document.getElementById('bEnd').value;
+                                                const dayTarget = parseInt(document.getElementById('bDay').value);
+                                                const subId = document.getElementById('bSub').value;
+                                                const timeStr = document.getElementById('bTime').value;
+                                                const s = new Date(sStr);
+                                                const e = new Date(eStr);
+                                                
+                                                if(!sStr || !eStr || isNaN(s) || isNaN(e)) return alert('請選擇完整日期區間');
+                                                setMemBatch({ start: sStr, end: eStr, day: dayTarget.toString(), sub: subId, time: timeStr });
+                                                
+                                                const targetSubColor = subjects.find(s => s.id === subId)?.color || '#ccc';
+                                                let newEvts = [...events];
+                                                let hasConflict = false;
+                                                let skippedDates = [];
+
+                                                for(let d = new Date(s); d <= e; d.setDate(d.getDate()+1)){
+                                                    if(d.getDay() === dayTarget){
+                                                        const dStr = d.toISOString().split('T')[0];
+                                                        const isConflict = events.some(ev => ev.dateStr === dStr && isTimeOverlap(ev.timeStr, timeStr));
+                                                        
+                                                        if (isConflict) {
+                                                            hasConflict = true;
+                                                            skippedDates.push(dStr);
+                                                        } else {
+                                                            newEvts.push({ id: Date.now()+Math.random(), dateStr: dStr, subjectId: subId, timeStr, duration: calculateDuration(timeStr), color: targetSubColor });
+                                                        }
+                                                    }
+                                                }
+                                                setEvents(newEvts);
+                                                if (hasConflict) alert(`⚠️ 批次排課完成，但發現衝突！\n\n以下日期因「時段重疊」已自動略過不排入：\n${skippedDates.join('\n')}`);
+                                                else alert('✅ 批次新增成功！');
+                                                setModal(null);
+                                            }} className="flex-1 bg-[#8FA8AE] text-white p-2 rounded font-bold shadow hover:opacity-90 transition-opacity">批次新增</button>
+                                            
+                                            {/* 🔥 修正後的批次刪除功能 */}
+                                            <button onClick={() => {
+                                                const sStr = document.getElementById('bStart').value;
+                                                const eStr = document.getElementById('bEnd').value;
+                                                const dayTarget = parseInt(document.getElementById('bDay').value); // 取得選取的星期
+                                                const subId = document.getElementById('bSub').value;
+                                                const timeStr = document.getElementById('bTime').value; // 取得選取的時間
+                                                const s = new Date(sStr);
+                                                const e = new Date(eStr);
+                                                
+                                                if(!sStr || !eStr || isNaN(s) || isNaN(e)) return alert('請選擇完整日期區間');
+                                                
+                                                const dayLabel = document.getElementById('bDay').options[document.getElementById('bDay').selectedIndex].text;
+                                                
+                                                if(confirm(`確定要刪除該區間內，符合「${dayLabel}」且時間為「${timeStr}」的此科目課程嗎？`)) {
+                                                    setEvents(events.filter(ev => {
+                                                        const ed = new Date(ev.dateStr);
+                                                        
+                                                        // 精準比對：區間 + 科目 + 星期 + 時間 (符合這些條件的才要被刪除)
+                                                        const isMatchToDelete = (
+                                                            ed >= s && ed <= e && 
+                                                            ev.subjectId === subId && 
+                                                            ed.getDay() === dayTarget && 
+                                                            ev.timeStr === timeStr
+                                                        );
+                                                        
+                                                        // 回傳 !isMatchToDelete 代表「不符合刪除條件的留下來」
+                                                        return !isMatchToDelete;
+                                                    }));
+                                                    setModal(null);
+                                                    alert('✅ 已精準刪除指定課程！');
+                                                }
+                                            }} className="flex-1 bg-[#A90101] text-white p-2 rounded font-bold shadow hover:opacity-90 transition-opacity">批次刪除</button>
+                                        </div>
+                                    </div>
+                                )}
+                                <button onClick={() => setModal(null)} className="mt-4 w-full bg-[#E8EDF0] text-[#425363] border border-[#E1E4E3] p-2 rounded font-bold hover:bg-[#E1E4E3] transition-colors">取消</button>
+                            </div>
+                        </div>
+                    )}
+                    
+                    {/* 彈窗：單日編輯與備註 */}
+                    {modal === 'dayEdit' && (
+                        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 no-print">
+                            <div className="bg-white p-6 rounded-xl w-[450px] shadow-2xl border-2 border-[#425363]">
+                                <h3 className="text-xl font-bold mb-4 text-[#425363]">{selectedDay} 編輯</h3>
+                                
+                                <div className="mb-4">
+                                    <label className="block text-sm font-bold text-[#425363] mb-1">📝 本日備註 (列印會顯示)</label>
+                                    <textarea 
+                                        value={notes[selectedDay] || ''}
+                                        onChange={(e) => setNotes({...notes, [selectedDay]: e.target.value})}
+                                        placeholder="例如：學校期中考、運動會補假..."
+                                        className="w-full border border-[#E1E4E3] p-2 rounded outline-none focus:border-[#8FA8AE] text-sm text-[#425363] font-medium resize-none bg-[#E8EDF0]"
+                                        rows="2"
+                                    />
+                                </div>
+
+                                <h4 className="font-bold text-[#425363] border-b border-[#E1E4E3] pb-1 mb-2">已排課程</h4>
+                                <div className="space-y-2 mb-4 max-h-[30vh] overflow-y-auto">
+                                    {events.filter(e => e.dateStr === selectedDay).map(ev => {
+                                        const sub = subjects.find(s => s.id === ev.subjectId) || { name: '未知科目' };
+                                        const displayColor = ev.color || sub.color || '#999';
+                                        return (
+                                            <div key={ev.id} className="flex justify-between items-center bg-[#E8EDF0] p-2 rounded border border-[#E1E4E3]">
+                                                <span className="text-[#425363] font-medium">{ev.timeStr} - <b style={{color: displayColor}} className="mix-blend-multiply drop-shadow-sm">{sub.name}</b> ({ev.duration}hr)</span>
+                                                <button onClick={() => setEvents(events.filter(e => e.id !== ev.id))} className="text-[#A90101] hover:text-white hover:bg-[#A90101] rounded px-3 py-1 font-bold transition-colors">刪除</button>
+                                            </div>
+                                        )
+                                    })}
+                                    {events.filter(e => e.dateStr === selectedDay).length === 0 && <div className="text-[#8FA8AE] bg-[#E8EDF0] p-3 rounded text-center border border-dashed border-[#8FA8AE] font-bold">本日尚無課程</div>}
+                                </div>
+                                <div className="border-t border-[#E1E4E3] pt-4 flex flex-col gap-2">
+                                    <h4 className="font-bold text-[#425363]">加入新課程</h4>
+                                    <select id="daySub" defaultValue={memDay.sub} className="border border-[#E1E4E3] text-[#425363] p-2 rounded outline-none focus:border-[#8FA8AE] font-bold">
+                                        {subjects.length === 0 && <option value="">請先去管理科目</option>}
+                                        {subjects.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
+                                    </select>
+                                    <input type="text" id="dayTime" placeholder="時間 (例: 1830-2000)" className="border border-[#E1E4E3] text-[#425363] p-2 rounded outline-none focus:border-[#8FA8AE] font-bold" defaultValue={memDay.time} />
+                                    <button onClick={() => {
+                                        const subId = document.getElementById('daySub').value;
+                                        const timeStr = document.getElementById('dayTime').value;
+                                        if(!subId) return alert('請選擇科目');
+                                        
+                                        const hasConflict = events.some(e => e.dateStr === selectedDay && isTimeOverlap(e.timeStr, timeStr));
+                                        if (hasConflict) return alert(`⚠️ 無法排入！\n您輸入的時段 (${timeStr}) 與今日已有的課程時間發生重疊。`);
+
+                                        setMemDay({ sub: subId, time: timeStr });
+                                        const targetSubColor = subjects.find(s => s.id === subId)?.color || '#ccc';
+                                        
+                                        setEvents([...events, { id: Date.now().toString(), dateStr: selectedDay, subjectId: subId, timeStr, duration: calculateDuration(timeStr), color: targetSubColor }]);
+                                    }} className="bg-[#425363] text-white p-2 rounded font-bold shadow hover:opacity-90 transition-opacity">新增</button>
+                                </div>
+                                <button onClick={() => setModal(null)} className="mt-4 w-full bg-[#E1E4E3] text-[#425363] p-2 rounded font-bold hover:bg-[#E8EDF0] border border-[#8FA8AE] transition-colors">完成關閉</button>
+                            </div>
+                        </div>
+                    )}
+                </div>
+            );
+        };
+
+        ReactDOM.render(<App />, document.getElementById('root'));
+    </script>
+</body>
+</html>
