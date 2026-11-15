@@ -62,7 +62,6 @@
         // ==========================================
         // ☁️ 雲端儲存設定區 
         // ==========================================
-        // 👇👇👇 請將下面這段替換成您在 Firebase 申請的 Config 👇👇👇
         const firebaseConfig = {
              apiKey: "AIzaSyB8ZkqQaHOhH2K2zTmzsI2XDJQDJkRRUps",
   authDomain: "teachercalendar-d4684.firebaseapp.com",
@@ -71,7 +70,7 @@
   messagingSenderId: "773247231055",
   appId: "1:773247231055:web:9cab69fbbe1b741ee1763a"
 };
-        // 👆👆👆 替換到這裡為止 👆👆👆
+
 
         const isCloudEnabled = firebaseConfig.apiKey && firebaseConfig.apiKey !== "填入你的apiKey";
         let db = null;
@@ -111,6 +110,12 @@
             const b = parseInt(hexcolor.substr(4,2),16);
             const yiq = ((r*299)+(g*587)+(b*114))/1000;
             return (yiq >= 128) ? '#000000' : '#FFFFFF';
+        };
+
+        const getStartTimeMinutes = (timeStr) => {
+            const m = timeStr.replace(/[:：]/g,'').match(/(\d{2})(\d{2})-(\d{2})(\d{2})/);
+            if(!m) return 0;
+            return parseInt(m[1], 10) * 60 + parseInt(m[2], 10);
         };
 
         const isTimeOverlap = (t1, t2) => {
@@ -197,7 +202,6 @@
                 return saved ? new Date(saved) : new Date();
             });
             
-            // 雲端讀取狀態
             const [isInitialLoad, setIsInitialLoad] = useState(isCloudEnabled);
             const [cloudStatus, setCloudStatus] = useState(isCloudEnabled ? '連線中...' : '單機模式 (未綁定雲端)');
 
@@ -218,7 +222,6 @@
             const [statStart, setStatStart] = useState('');
             const [statEnd, setStatEnd] = useState('');
 
-            // 初始化讀取雲端資料
             useEffect(() => {
                 if (isCloudEnabled && db) {
                     db.collection("TeacherApp").doc("calendarData").get().then((doc) => {
@@ -240,7 +243,6 @@
                 }
             }, []);
 
-            // 自動存檔機制：雙引擎同步
             useEffect(() => {
                 if (isInitialLoad) return; 
 
@@ -338,7 +340,6 @@
 
             return (
                 <div className="max-w-6xl mx-auto p-4 mb-10 print-wrapper">
-                    {/* 雲端狀態指示器 */}
                     <div className="no-print text-right text-xs text-[#8FA8AE] font-bold mb-2 pr-2">
                         {cloudStatus}
                     </div>
@@ -371,7 +372,6 @@
                         </div>
                     </div>
 
-                    {/* 月曆主體 */}
                     <div className="calendar-container bg-white rounded-xl shadow-sm overflow-hidden border border-[#E1E4E3] flex flex-col">
                         <div className="grid grid-cols-7 bg-[#E8EDF0] border-b border-[#E1E4E3]">
                             {['星期一','星期二','星期三','星期四','星期五','星期六','星期日'].map(d => (
@@ -380,7 +380,9 @@
                         </div>
                         <div className="calendar-grid grid grid-cols-7 flex-grow">
                             {calendarCells.map((cell, idx) => {
-                                const dayEvents = events.filter(e => e.dateStr === cell.dateStr);
+                                const dayEvents = events.filter(e => e.dateStr === cell.dateStr)
+                                                        .sort((a, b) => getStartTimeMinutes(a.timeStr) - getStartTimeMinutes(b.timeStr));
+                                                        
                                 const dayNote = notes[cell.dateStr]; 
                                 
                                 return (
@@ -416,7 +418,6 @@
                         </div>
                     </div>
 
-                    {/* 教學時數統計 */}
                     <div className="no-print mt-6 bg-white p-6 rounded-xl shadow-sm border border-[#E1E4E3]">
                         <div className="flex justify-between items-end mb-4">
                             <h3 className="text-xl font-bold text-[#425363]">
@@ -473,7 +474,6 @@
                         )}
                     </div>
 
-                    {/* 彈窗：跨裝置手動同步 */}
                     {modal === 'sync' && (
                         <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 no-print">
                             <div className="bg-white p-6 rounded-xl w-[500px] shadow-2xl border-2 border-[#425363]">
@@ -530,7 +530,6 @@
                         </div>
                     )}
 
-                    {/* 彈窗：管理科目與顏色 */}
                     {modal === 'subject' && (
                         <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 no-print">
                             <div className="bg-white p-6 rounded-xl w-[500px] max-h-[90vh] overflow-y-auto shadow-2xl border-2 border-[#425363]">
@@ -603,7 +602,6 @@
                         </div>
                     )}
 
-                    {/* 彈窗：批次排課 / 刪除 (已修復精準刪除邏輯) */}
                     {modal === 'batch' && (
                         <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 no-print">
                             <div className="bg-white p-6 rounded-xl w-[400px] shadow-2xl border-2 border-[#425363]">
@@ -663,13 +661,12 @@
                                                 setModal(null);
                                             }} className="flex-1 bg-[#8FA8AE] text-white p-2 rounded font-bold shadow hover:opacity-90 transition-opacity">批次新增</button>
                                             
-                                            {/* 🔥 修正後的批次刪除功能 */}
                                             <button onClick={() => {
                                                 const sStr = document.getElementById('bStart').value;
                                                 const eStr = document.getElementById('bEnd').value;
-                                                const dayTarget = parseInt(document.getElementById('bDay').value); // 取得選取的星期
+                                                const dayTarget = parseInt(document.getElementById('bDay').value); 
                                                 const subId = document.getElementById('bSub').value;
-                                                const timeStr = document.getElementById('bTime').value; // 取得選取的時間
+                                                const timeStr = document.getElementById('bTime').value; 
                                                 const s = new Date(sStr);
                                                 const e = new Date(eStr);
                                                 
@@ -680,16 +677,12 @@
                                                 if(confirm(`確定要刪除該區間內，符合「${dayLabel}」且時間為「${timeStr}」的此科目課程嗎？`)) {
                                                     setEvents(events.filter(ev => {
                                                         const ed = new Date(ev.dateStr);
-                                                        
-                                                        // 精準比對：區間 + 科目 + 星期 + 時間 (符合這些條件的才要被刪除)
                                                         const isMatchToDelete = (
                                                             ed >= s && ed <= e && 
                                                             ev.subjectId === subId && 
                                                             ed.getDay() === dayTarget && 
                                                             ev.timeStr === timeStr
                                                         );
-                                                        
-                                                        // 回傳 !isMatchToDelete 代表「不符合刪除條件的留下來」
                                                         return !isMatchToDelete;
                                                     }));
                                                     setModal(null);
@@ -704,7 +697,7 @@
                         </div>
                     )}
                     
-                    {/* 彈窗：單日編輯與備註 */}
+                    {/* 🔥 更新：單日編輯與雙向複製功能 */}
                     {modal === 'dayEdit' && (
                         <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 no-print">
                             <div className="bg-white p-6 rounded-xl w-[450px] shadow-2xl border-2 border-[#425363]">
@@ -722,8 +715,10 @@
                                 </div>
 
                                 <h4 className="font-bold text-[#425363] border-b border-[#E1E4E3] pb-1 mb-2">已排課程</h4>
-                                <div className="space-y-2 mb-4 max-h-[30vh] overflow-y-auto">
-                                    {events.filter(e => e.dateStr === selectedDay).map(ev => {
+                                <div className="space-y-2 mb-4 max-h-[25vh] overflow-y-auto">
+                                    {events.filter(e => e.dateStr === selectedDay)
+                                           .sort((a, b) => getStartTimeMinutes(a.timeStr) - getStartTimeMinutes(b.timeStr))
+                                           .map(ev => {
                                         const sub = subjects.find(s => s.id === ev.subjectId) || { name: '未知科目' };
                                         const displayColor = ev.color || sub.color || '#999';
                                         return (
@@ -735,8 +730,9 @@
                                     })}
                                     {events.filter(e => e.dateStr === selectedDay).length === 0 && <div className="text-[#8FA8AE] bg-[#E8EDF0] p-3 rounded text-center border border-dashed border-[#8FA8AE] font-bold">本日尚無課程</div>}
                                 </div>
+
                                 <div className="border-t border-[#E1E4E3] pt-4 flex flex-col gap-2">
-                                    <h4 className="font-bold text-[#425363]">加入新課程</h4>
+                                    <h4 className="font-bold text-[#425363]">➕ 加入新課程</h4>
                                     <select id="daySub" defaultValue={memDay.sub} className="border border-[#E1E4E3] text-[#425363] p-2 rounded outline-none focus:border-[#8FA8AE] font-bold">
                                         {subjects.length === 0 && <option value="">請先去管理科目</option>}
                                         {subjects.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
@@ -754,8 +750,86 @@
                                         const targetSubColor = subjects.find(s => s.id === subId)?.color || '#ccc';
                                         
                                         setEvents([...events, { id: Date.now().toString(), dateStr: selectedDay, subjectId: subId, timeStr, duration: calculateDuration(timeStr), color: targetSubColor }]);
-                                    }} className="bg-[#425363] text-white p-2 rounded font-bold shadow hover:opacity-90 transition-opacity">新增</button>
+                                    }} className="bg-[#425363] text-white p-2 rounded font-bold shadow hover:opacity-90 transition-opacity">新增至本日</button>
                                 </div>
+
+                                {/* 🔥 神級 UX 優化：雙向複製功能 */}
+                                <div className="border-t border-[#E1E4E3] pt-4 mt-4 bg-[#E8EDF0] p-4 rounded-lg">
+                                    <h4 className="font-bold text-[#425363] mb-3 flex items-center gap-1">📋 快速複製與匯入</h4>
+                                    
+                                    {/* 選項 1：推 (Push) - 將本日推給別人 */}
+                                    <div className="mb-4">
+                                        <span className="text-xs text-[#425363] font-bold block mb-1">▶ 將「本日課表」複製到其他天：</span>
+                                        <div className="flex gap-2">
+                                            <input type="date" id="copyToDate" className="border border-[#E1E4E3] text-[#425363] p-1.5 rounded flex-1 outline-none focus:border-[#8FA8AE] text-sm font-bold" />
+                                            <button onClick={() => {
+                                                const targetDate = document.getElementById('copyToDate').value;
+                                                if(!targetDate) return alert('請選擇要貼上的目標日期！');
+                                                if(targetDate === selectedDay) return alert('不能複製給同一天。');
+
+                                                const sourceEvents = events.filter(e => e.dateStr === selectedDay);
+                                                if(sourceEvents.length === 0) return alert('⚠️ 錯誤：您目前點選的這一天「沒有任何課程」可以複製出去。\n\n👉 如果您是想「把別天的課複製過來」，請使用下方的「從其他日期匯入」功能！');
+
+                                                let newEvts = [...events];
+                                                let hasConflict = false;
+                                                let successCount = 0;
+
+                                                sourceEvents.forEach(sourceEv => {
+                                                    const isConflict = newEvts.some(ev => ev.dateStr === targetDate && isTimeOverlap(ev.timeStr, sourceEv.timeStr));
+                                                    if(isConflict) { hasConflict = true; } 
+                                                    else {
+                                                        newEvts.push({ ...sourceEv, id: Date.now() + Math.random(), dateStr: targetDate });
+                                                        successCount++;
+                                                    }
+                                                });
+
+                                                if(successCount > 0) setEvents(newEvts);
+                                                if(hasConflict && successCount > 0) alert(`⚠️ 複製完成，但部分課程因「時段重疊」被略過。\n共成功複製 ${successCount} 堂課至 ${targetDate}！`);
+                                                else if (hasConflict && successCount === 0) alert(`❌ 複製失敗！本日所有課程與目標日期的既有課程「時段重疊」。`);
+                                                else alert(`✅ 成功將 ${successCount} 堂課貼上至 ${targetDate}！`);
+                                                
+                                                document.getElementById('copyToDate').value = '';
+                                            }} className="bg-[#8FA8AE] text-white px-3 py-1.5 rounded text-sm font-bold shadow hover:opacity-90 transition-opacity whitespace-nowrap">貼上過去</button>
+                                        </div>
+                                    </div>
+
+                                    {/* 選項 2：拉 (Pull) - 從別人那裡抓過來 */}
+                                    <div>
+                                        <span className="text-xs text-[#425363] font-bold block mb-1">◀ 從其他天「抓取課表」到本日：</span>
+                                        <div className="flex gap-2">
+                                            <input type="date" id="importFromDate" className="border border-[#E1E4E3] text-[#425363] p-1.5 rounded flex-1 outline-none focus:border-[#8FA8AE] text-sm font-bold" />
+                                            <button onClick={() => {
+                                                const sourceDate = document.getElementById('importFromDate').value;
+                                                if(!sourceDate) return alert('請選擇要抓取來源的日期！');
+                                                if(sourceDate === selectedDay) return alert('不能從同一天抓取。');
+
+                                                const sourceEvents = events.filter(e => e.dateStr === sourceDate);
+                                                if(sourceEvents.length === 0) return alert(`⚠️ 錯誤：您選擇的來源日期 (${sourceDate}) 當天沒有任何課程可以抓取！`);
+
+                                                let newEvts = [...events];
+                                                let hasConflict = false;
+                                                let successCount = 0;
+
+                                                sourceEvents.forEach(sourceEv => {
+                                                    const isConflict = newEvts.some(ev => ev.dateStr === selectedDay && isTimeOverlap(ev.timeStr, sourceEv.timeStr));
+                                                    if(isConflict) { hasConflict = true; } 
+                                                    else {
+                                                        newEvts.push({ ...sourceEv, id: Date.now() + Math.random(), dateStr: selectedDay });
+                                                        successCount++;
+                                                    }
+                                                });
+
+                                                if(successCount > 0) setEvents(newEvts);
+                                                if(hasConflict && successCount > 0) alert(`⚠️ 匯入完成，但部分課程因「時段重疊」被略過。\n共成功匯入 ${successCount} 堂課！`);
+                                                else if (hasConflict && successCount === 0) alert(`❌ 匯入失敗！來源課程與本日的既有課程全部「時段重疊」。`);
+                                                else alert(`✅ 成功從 ${sourceDate} 匯入 ${successCount} 堂課至本日！`);
+                                                
+                                                document.getElementById('importFromDate').value = '';
+                                            }} className="bg-[#425363] text-white px-3 py-1.5 rounded text-sm font-bold shadow hover:opacity-90 transition-opacity whitespace-nowrap">抓取過來</button>
+                                        </div>
+                                    </div>
+                                </div>
+
                                 <button onClick={() => setModal(null)} className="mt-4 w-full bg-[#E1E4E3] text-[#425363] p-2 rounded font-bold hover:bg-[#E8EDF0] border border-[#8FA8AE] transition-colors">完成關閉</button>
                             </div>
                         </div>
