@@ -16,6 +16,9 @@
     <style>
         /* 套用設計師配色：#E8EDF0 背景色 */
         body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; background-color: #E8EDF0; }
+        .calendar-grid[data-rows="4"] { grid-template-rows: repeat(4, minmax(120px, 1fr)); }
+        .calendar-grid[data-rows="5"] { grid-template-rows: repeat(5, minmax(120px, 1fr)); }
+        .calendar-grid[data-rows="6"] { grid-template-rows: repeat(6, minmax(120px, 1fr)); }
         
         @media print {
             @page { size: A4 landscape; margin: 8mm; }
@@ -33,11 +36,52 @@
             }
             
             .print-wrapper { padding: 0 !important; margin: 0 !important; max-width: none !important; width: 100% !important; }
-            .calendar-container { height: 165mm !important; box-shadow: none !important; border: 2px solid #425363 !important; page-break-inside: avoid; page-break-before: avoid; }
-            .calendar-grid { height: calc(100% - 30px); }
-            .day-cell { border: 1px solid #425363 !important; min-height: 0 !important; padding: 2px !important; overflow: hidden; }
+            .calendar-container {
+                height: 165mm !important;
+                box-shadow: none !important;
+                border: 2px solid #425363 !important;
+                page-break-inside: avoid;
+                page-break-before: avoid;
+                display: flex !important;
+                flex-direction: column !important;
+            }
+            .calendar-header {
+                flex-shrink: 0 !important;
+                border-bottom: 1px solid #425363 !important;
+            }
+            .calendar-header > div {
+                border-right: 1px solid #425363 !important;
+            }
+            .calendar-header > div:last-child {
+                border-right: 0 !important;
+            }
+            .calendar-grid {
+                flex: 1 1 0% !important;
+                min-height: 0 !important;
+                height: auto !important;
+                grid-template-columns: repeat(7, minmax(0, 1fr)) !important;
+            }
+            .calendar-grid[data-rows="4"] { grid-template-rows: repeat(4, minmax(0, 1fr)) !important; }
+            .calendar-grid[data-rows="5"] { grid-template-rows: repeat(5, minmax(0, 1fr)) !important; }
+            .calendar-grid[data-rows="6"] { grid-template-rows: repeat(6, minmax(0, 1fr)) !important; }
+            .day-cell {
+                border: 0 !important;
+                border-right: 1px solid #425363 !important;
+                border-bottom: 1px solid #425363 !important;
+                min-height: 0 !important;
+                min-width: 0 !important;
+                height: 100% !important;
+                padding: 3px !important;
+                overflow: hidden;
+            }
+            .calendar-grid > .day-cell:nth-child(7n) {
+                border-right: 0 !important;
+            }
+            .calendar-grid > .day-cell:nth-last-child(-n+7) {
+                border-bottom: 0 !important;
+            }
             .day-cell .text-xs { font-size: 11px !important; padding: 1px 2px !important; margin-bottom: 2px !important; }
-            .not-current-month { background-color: white !important; color: white !important; border: 1px solid #E1E4E3 !important; }
+            .not-current-month { background-color: white !important; color: white !important; }
             .not-current-month * { display: none !important; }
         }
         .print-only { display: none; }
@@ -63,14 +107,13 @@
         // ☁️ 雲端儲存設定區 
         // ==========================================
         const firebaseConfig = {
-             apiKey: "AIzaSyB8ZkqQaHOhH2K2zTmzsI2XDJQDJkRRUps",
-  authDomain: "teachercalendar-d4684.firebaseapp.com",
-  projectId: "teachercalendar-d4684",
-  storageBucket: "teachercalendar-d4684.firebasestorage.app",
-  messagingSenderId: "773247231055",
-  appId: "1:773247231055:web:9cab69fbbe1b741ee1763a"
-};
-
+            apiKey: "AIzaSyB8ZkqQaHOhH2K2zTmzsI2XDJQDJkRRUps",
+            authDomain: "teachercalendar-d4684.firebaseapp.com",
+            projectId: "teachercalendar-d4684",
+            storageBucket: "teachercalendar-d4684.firebasestorage.app",
+            messagingSenderId: "773247231055",
+            appId: "1:773247231055:web:9cab69fbbe1b741ee1763a"
+        };
 
         const isCloudEnabled = firebaseConfig.apiKey && firebaseConfig.apiKey !== "填入你的apiKey";
         let db = null;
@@ -288,15 +331,26 @@
 
             const calendarCells = [];
             for (let i = firstDay - 1; i > 0; i--) {
-                calendarCells.push({ day: prevMonthDays - i + 1, isCurrentMonth: false, dateStr: `${year}-${String(month).padStart(2,'0')}-${String(prevMonthDays - i + 1).padStart(2,'0')}` });
+                const prevDate = new Date(year, month - 1, prevMonthDays - i + 1);
+                calendarCells.push({
+                    day: prevDate.getDate(),
+                    isCurrentMonth: false,
+                    dateStr: `${prevDate.getFullYear()}-${String(prevDate.getMonth() + 1).padStart(2, '0')}-${String(prevDate.getDate()).padStart(2, '0')}`
+                });
             }
             for (let i = 1; i <= daysInMonth; i++) {
                 calendarCells.push({ day: i, isCurrentMonth: true, dateStr: `${year}-${String(month+1).padStart(2,'0')}-${String(i).padStart(2,'0')}` });
             }
-            const remaining = 42 - calendarCells.length;
+            const remaining = (7 - (calendarCells.length % 7)) % 7;
             for (let i = 1; i <= remaining; i++) {
-                calendarCells.push({ day: i, isCurrentMonth: false, dateStr: `${year}-${String(month+2).padStart(2,'0')}-${String(i).padStart(2,'0')}` });
+                const nextDate = new Date(year, month + 1, i);
+                calendarCells.push({
+                    day: nextDate.getDate(),
+                    isCurrentMonth: false,
+                    dateStr: `${nextDate.getFullYear()}-${String(nextDate.getMonth() + 1).padStart(2, '0')}-${String(nextDate.getDate()).padStart(2, '0')}`
+                });
             }
+            const calendarRows = calendarCells.length / 7;
 
             const calculateDuration = (timeStr) => {
                 const match = timeStr.replace(/[:：]/g,'').match(/(\d{2})(\d{2})-(\d{2})(\d{2})/);
@@ -376,12 +430,12 @@
                     </div>
 
                     <div className="calendar-container bg-white rounded-xl shadow-sm overflow-hidden border border-[#E1E4E3] flex flex-col">
-                        <div className="grid grid-cols-7 bg-[#E8EDF0] border-b border-[#E1E4E3]">
+                        <div className="calendar-header grid grid-cols-7 bg-[#E8EDF0] border-b border-[#E1E4E3]">
                             {['星期一','星期二','星期三','星期四','星期五','星期六','星期日'].map(d => (
                                 <div key={d} className="p-2 text-center font-bold text-[#425363] border-r border-[#E1E4E3] last:border-r-0">{d}</div>
                             ))}
                         </div>
-                        <div className="calendar-grid grid grid-cols-7 flex-grow">
+                        <div className="calendar-grid grid grid-cols-7 flex-grow" data-rows={calendarRows}>
                             {calendarCells.map((cell, idx) => {
                                 const dayEvents = events.filter(e => e.dateStr === cell.dateStr)
                                                         .sort((a, b) => getStartTimeMinutes(a.timeStr) - getStartTimeMinutes(b.timeStr));
@@ -708,7 +762,7 @@
                         </div>
                     )}
                     
-                    {/* 🔥 更新：單日編輯與雙向複製功能 */}
+                    {/* 單日編輯與雙向複製功能 */}
                     {modal === 'dayEdit' && (
                         <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 no-print">
                             <div className="bg-white p-6 rounded-xl w-[450px] shadow-2xl border-2 border-[#425363]">
@@ -764,11 +818,11 @@
                                     }} className="bg-[#425363] text-white p-2 rounded font-bold shadow hover:opacity-90 transition-opacity">新增至本日</button>
                                 </div>
 
-                                {/* 🔥 神級 UX 優化：雙向複製功能 */}
+                                {/* 雙向複製功能 */}
                                 <div className="border-t border-[#E1E4E3] pt-4 mt-4 bg-[#E8EDF0] p-4 rounded-lg">
                                     <h4 className="font-bold text-[#425363] mb-3 flex items-center gap-1">📋 快速複製與匯入</h4>
                                     
-                                    {/* 選項 1：推 (Push) - 將本日推給別人 */}
+                                    {/* 選項 1：推 (Push) */}
                                     <div className="mb-4">
                                         <span className="text-xs text-[#425363] font-bold block mb-1">▶ 將「本日課表」複製到其他天：</span>
                                         <div className="flex gap-2">
@@ -804,7 +858,7 @@
                                         </div>
                                     </div>
 
-                                    {/* 選項 2：拉 (Pull) - 從別人那裡抓過來 */}
+                                    {/* 選項 2：拉 (Pull) */}
                                     <div>
                                         <span className="text-xs text-[#425363] font-bold block mb-1">◀ 從其他天「抓取課表」到本日：</span>
                                         <div className="flex gap-2">
